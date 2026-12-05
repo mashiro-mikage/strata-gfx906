@@ -24,7 +24,7 @@ The [gfx906 build report for Qwen4](https://github.com/Niko1221/Strata/issues/81
 
 ## Model and benchmark setup
 
-Download the two UD-Q4_K_XL shards and the Q8_0 MTP GGUF from Unsloth revision `85a5118`. Run the model tools in a Python environment with NumPy. [Model files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [SHA-256 sums](bench/gfx906-qwen4/model-sha256.txt)
+Download the two UD-Q4_K_XL shards and the Q8_0 MTP GGUF from Unsloth revision `85a5118`. Run these commands in a Python environment with NumPy and regex (`python3 -m pip install numpy regex`). [Model files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [SHA-256 sums](bench/gfx906-qwen4/model-sha256.txt)
 
 ```bash
 bench="$PWD/bench/gfx906-qwen4"
