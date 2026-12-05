@@ -7257,7 +7257,24 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #endif
 #endif
 #if STRATA_EXP_LAYOUTS
-    const bool fused_gu = !nib_layout(L) && L.had_block == 0 && em0 == 8 && L.n_embd <= 4096 &&
+#if defined(STRATA_HIP_GFX906)
+    // Qwen4-35B-A3B routes to eight experts per token. Grouped verify budgets
+    // one entry per route, so use the fused Q4_K kernel for 2–4 token windows,
+    // where a group can reuse its decoded weights. Single-token decode stays
+    // on the cheaper mode-7 gate/up path.
+    static const bool qwen4_fused_gu = [] {
+        const char* value = std::getenv("STRATA_GFX906_QWEN4_FUSED_GU");
+        return value != nullptr && std::atoi(value) == 1;
+    }();
+    constexpr int qwen4_top_k = 8;
+    const bool qwen4_verify_fuse = qwen4_fused_gu && em0 == 7 && L.gu_type == 12 &&
+                                  (L.d_type == 13 || L.d_type == 14) && L.n_embd == 2048 && L.n_ff == 512 &&
+                                  cap_groups == cap_entries && cap_entries % qwen4_top_k == 0 &&
+                                  cap_entries >= 2 * qwen4_top_k && cap_entries <= 4 * qwen4_top_k;
+#else
+    constexpr bool qwen4_verify_fuse = false;
+#endif
+    const bool fused_gu = !nib_layout(L) && L.had_block == 0 && (em0 == 8 || qwen4_verify_fuse) && L.n_embd <= 4096 &&
                           ((kExpLds16 && L.gu_type == 16) || L.gu_type == 17 || L.gu_type == 18 || L.gu_type == 20 ||
                            L.gu_type == 21 || L.gu_type == 22 || L.gu_type == 23 || L.gu_type == 29 || L.gu_type == 42 ||
                            L.gu_type == 8 || L.gu_type == 10 || L.gu_type == 11 || L.gu_type == 12 || L.gu_type == 13 ||

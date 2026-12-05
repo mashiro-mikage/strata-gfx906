@@ -2541,6 +2541,20 @@ template<typename F, int NCOLS>
 void wave_launch_n(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, cudaStream_t s) {
     const auto* w = static_cast<const typename F::Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    // The two-row wave64 kernel retains the same accumulation order within each output row.
+    // Keep the experiment to short verify windows and matrices with enough rows to fill the GPU.
+    if constexpr (NCOLS <= 4) {
+        static const bool two_rows = [] {
+            const char* value = std::getenv("STRATA_MMVQ_WAVE_R");
+            return value && std::string(value) == "2";
+        }();
+        if (two_rows && n_out >= 2048) {
+            constexpr int rows = 2;
+            const unsigned blocks = unsigned((std::size_t(n_out) + 4 * rows - 1) / (4 * rows));
+            native_mmvq_wave_kernel<F, NCOLS, rows><<<blocks, 256, 0, s>>>(w, x, y, n_in, n_out);
+            return;
+        }
+    }
     constexpr int R = 1;
     const unsigned blocks = unsigned((std::size_t(n_out) + 4 * R - 1) / (4 * R));
     native_mmvq_wave_kernel<F, NCOLS, R><<<blocks, 256, 0, s>>>(w, x, y, n_in, n_out);
