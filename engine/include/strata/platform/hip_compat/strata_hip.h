@@ -309,3 +309,10 @@ static __device__ __forceinline__ unsigned int strata_byte_perm(unsigned int x, 
 #define __byte_perm(x, y, s) strata_byte_perm((unsigned int) (x), (unsigned int) (y), (unsigned int) (s))
 
 #endif  // device side
+
+#define cudaDevP2PAttrNativeAtomicSupported hipDevP2PAttrNativeAtomicSupported
+#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
+
+#define cudaDeviceGetP2PAttribute hipDeviceGetP2PAttribute
+
+#define cudaErrorInvalidValue hipErrorInvalidValue

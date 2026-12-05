@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Radeon VII (gfx906) fork for Qwen4-35B-A3B.** Based on Strata v0.2.28. On one Radeon VII with ROCm 7.14, short coding decode rose from 57.7 to 96.3 tok/s against the comparison preset in the same build. At 256K, the long-context preset cut prefill from 6m 01s to 4m 51s. See the [gfx906 build and benchmarks](README-gfx906-qwen4.md) for exact test conditions and reproduction steps.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="app/host/public/brand/strata-lockup-dark.svg">

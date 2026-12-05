@@ -1,0 +1,93 @@
+{
+  "upstream": "v0.2.28",
+  "commit": "e654c31512de7dce66cd767c210ffb28d8e26fb9",
+  "engine": "0.1.75.0",
+  "hardware": {
+    "gpu": "Radeon VII (gfx906)",
+    "vram_gib": 16,
+    "rocm": "7.14",
+    "quantity": 1
+  },
+  "coding_4k": {
+    "baseline_cases_tok_s": [
+      {
+        "python": 58.7,
+        "cxx": 55.81,
+        "review": 57.68
+      },
+      {
+        "python": 59.11,
+        "cxx": 55.25,
+        "review": 57.75
+      }
+    ],
+    "tuned_cases_tok_s": [
+      {
+        "python": 96.23,
+        "cxx": 96.02,
+        "review": 86.9
+      },
+      {
+        "python": 96.64,
+        "cxx": 96.92,
+        "review": 87.61
+      }
+    ],
+    "baseline_median_tok_s": 57.715,
+    "tuned_median_tok_s": 96.33
+  },
+  "long_runs": {
+    "256k-base": {
+      "prompt_tokens": 261632,
+      "generated": 192,
+      "prefill_ms": 360690.1,
+      "prefill_tok_s": 725.37,
+      "decode_ms": 2952.7,
+      "tok_s": 65.03,
+      "ttft_ms": 360733.2,
+      "draft_accepted": 96,
+      "draft_offered": 107,
+      "recall": {
+        "KITE-2847": true,
+        "FJORD-6139": true,
+        "MAPLE-5026": true
+      },
+      "prompt_sha256": "b65811e49e13ca281f2fb75bf6ef4a917e00cefc8937b32c6af052816911769b"
+    },
+    "256k-tuned": {
+      "prompt_tokens": 261632,
+      "generated": 192,
+      "prefill_ms": 290956.9,
+      "prefill_tok_s": 899.21,
+      "decode_ms": 2971.9,
+      "tok_s": 64.61,
+      "ttft_ms": 290993.9,
+      "draft_accepted": 95,
+      "draft_offered": 105,
+      "recall": {
+        "KITE-2847": true,
+        "FJORD-6139": true,
+        "MAPLE-5026": true
+      },
+      "prompt_sha256": "b65811e49e13ca281f2fb75bf6ef4a917e00cefc8937b32c6af052816911769b"
+    },
+    "128k-tuned": {
+      "prompt_tokens": 130560,
+      "generated": 192,
+      "prefill_ms": 139763.7,
+      "prefill_tok_s": 934.15,
+      "decode_ms": 2731.8,
+      "tok_s": 70.28,
+      "ttft_ms": 139793.4,
+      "draft_accepted": 92,
+      "draft_offered": 114,
+      "recall": {
+        "KITE-2847": true,
+        "FJORD-6139": true,
+        "MAPLE-5026": true
+      },
+      "prompt_sha256": "2ab910402454ad7c7a97908b3f3c1432c3c5b04de4ee9e6ecda3f59d239a8c4e"
+    }
+  },
+  "same_256k_generated_tokens": false
+}

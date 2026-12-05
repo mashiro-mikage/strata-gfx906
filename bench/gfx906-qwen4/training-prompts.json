@@ -1,0 +1,14 @@
+[
+  "Write a Go HTTP handler with JSON input validation and a table-driven test.",
+  "Implement a stable merge sort in Rust with a generic comparator and tests.",
+  "Design a PostgreSQL query for a seven-day moving average by warehouse.",
+  "Write TypeScript validation for an object with nested optional fields. Show usage.",
+  "Implement a Python CSV reader yielding records and collecting malformed rows.",
+  "Write a Bash script that logs the size and SHA-256 of files in a directory.",
+  "Explain and fix an off-by-one bug in a Kotlin binary search function.",
+  "Convert a recursive traversal into an iterative DFS for a Java tree interface.",
+  "Show a minimal Lua program with a metatable implementing a read-only mapping.",
+  "Write a Ruby class that parses hour-minute times and rejects invalid input.",
+  "Explain how to configure test timeouts and test doubles in a Node.js CLI.",
+  "Write tests that verify idempotence of a C# text normalization function."
+]
