@@ -1,5 +1,5 @@
 > [!NOTE]
-> **Radeon VII (gfx906) fork for Qwen4-35B-A3B.** Based on Strata v0.2.28. On one Radeon VII with ROCm 7.14, short coding decode rose from 57.7 to 96.3 tok/s against the comparison preset in the same build. At 256K, the long-context preset cut prefill from 6m 01s to 4m 51s. See the [gfx906 build and benchmarks](README-gfx906-qwen4.md) for exact test conditions and reproduction steps.
+> **Radeon VII (gfx906) fork for Qwen4-35B-A3B.** Based on Strata v0.2.29. Tested with Unsloth UD-Q4_K_XL and ISTA-DASLab GSQ-RCO IQ3_XXS on one 16 GiB Radeon VII with ROCm 7.14. See the [gfx906 build and benchmarks](README-gfx906-qwen4.md) for exact test conditions and reproduction steps.
 
 <p align="center">
   <picture>
@@ -119,7 +119,7 @@ Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-me
 Install the app, choose a model, and start chatting. There is one installer for each system. On first start the app
 downloads the engine for your graphics card. [Help with the installer](docs/INSTALL.md#the-app).
 
-<sub>Files: `Strata-0.2.28-windows-x64-setup.exe` · `Strata-0.2.28-linux-x86_64.AppImage` · `Strata-0.2.28-macos-arm64.dmg`</sub>
+<sub>Files: `Strata-0.2.29-windows-x64-setup.exe` · `Strata-0.2.29-linux-x86_64.AppImage` · `Strata-0.2.28-macos-arm64.dmg`</sub>
 
 <p align="center">
   <img src="docs/media/app-chat.png" width="900" alt="Strata desktop app with a chat and live code preview side by side">

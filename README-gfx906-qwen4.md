@@ -1,6 +1,6 @@
 # Strata on gfx906 for Qwen4-35B-A3B
 
-This build targets the native Qwen4 engine with the `q4_lite` geometry and uses Strata v0.2.28 at commit `e654c31512de7dce66cd767c210ffb28d8e26fb9`. The benchmarks use one Radeon VII 16 GiB and ROCm 7.14. [Upstream release](https://github.com/Niko1221/Strata/releases/tag/v0.2.28)
+This build targets the native Qwen4 engine with the `q4_lite` geometry and uses Strata v0.2.29 at commit `3f72fa282604d2405e00a73c928c5076bc0c0df0`. The benchmarks use one Radeon VII 16 GiB and ROCm 7.14. [Upstream release](https://github.com/Niko1221/Strata/releases/tag/v0.2.29)
 
 ## Build
 
@@ -22,7 +22,26 @@ cmake --build build-gfx906 --target strata -j 4
 
 The [gfx906 build report for Qwen4](https://github.com/Niko1221/Strata/issues/8140) describes the HIP compatibility fixes. The multi-row wave64 kernel follows the approach measured in [Strata issue #7271](https://github.com/Niko1221/Strata/issues/7271).
 
-## Model and benchmark setup
+The tuning switches are `STRATA_MMVQ_WAVE_R=2` for the two-row wave64 path and `STRATA_GFX906_QWEN4_FUSED_GU=1` for fused Q4_K gate/up during short verification windows. Both switches apply to gfx906 builds.
+
+## Running GSQ-RCO
+
+The v0.2.29 engine reads the ISTA-DASLab GGUFs on gfx906. Build it with the same settings above. Prepare the GSQ-RCO trunk with the upstream splitter and make its native pack with the BF16 compatibility option. Use the existing n-gram shard as the PLE input if it is available. The A/B below shares the UD-Q4_K_XL IQ4_NL table and uses the updated 2026-12-07 Qwen MTP packed with IQ4_NL experts and a four-token MTP window. [Upstream model setup](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/QWEN4_35B.md#14-ista-das-gsq-rco-files-iq2_s-iq3_xxs-iq3_s) · [ISTA-DASLab GGUFs](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
+
+### Paired code quality and speed on v0.2.29
+
+We ran all 164 HumanEval+ v0.1.10 exercises once per model, with low reasoning, greedy decoding and a 1,024-token output limit. The same prompts, binary and draft pack were used for both. The evaluator ran the Python solutions in a container without network access. [HumanEval+ benchmark](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10)
+
+| Measurement | Unsloth UD-Q4_K_XL | ISTA-DASLab GSQ-RCO IQ3_XXS |
+| --- | ---: | ---: |
+| HumanEval pass@1 | 151/164 (92.1%) | 149/164 (90.9%) |
+| HumanEval+ pass@1 | 143/164 (87.2%) | 140/164 (85.4%) |
+| Decode over the 164 exercises | 67.5 tok/s | 92.5 tok/s |
+| Prefill for 261,632 input tokens | 899.5 tok/s | 779.7 tok/s |
+
+UD solved three more exercises on the extended tests. Eight exercises passed only on UD, and five passed only on GSQ-RCO. The decode rate includes the reasoning tokens. The prefill row uses a separate 256K archive test, where both models retrieved all three codes.
+
+## Reproducing the v0.2.28 UD benchmarks
 
 Download the two UD-Q4_K_XL shards and the Q8_0 MTP GGUF from Unsloth revision `85a5118`. Run these commands in a Python environment with NumPy and regex (`python3 -m pip install numpy regex`). [Model files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [SHA-256 sums](bench/gfx906-qwen4/model-sha256.txt)
 
@@ -88,7 +107,7 @@ python3 -B "$bench/rank_trace.py" "$work/coding.trace" "$work/coding-profile.bin
 
 The bundled profile preserves the exact ranking used for the benchmarks below.
 
-## Measured results
+## v0.2.28 tuning measurements
 
 ### Short code generation at 4K
 
