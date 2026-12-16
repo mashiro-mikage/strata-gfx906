@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (546)
+## Switches you can turn on (548)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -78,6 +78,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_EXPDEC_MINB` | number | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_EXPDEC_MINBLK` | number | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_EXPDEC_RB` | number | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
+| `STRATA_EXPERT_I8_IQ4XS_DOWN` | on / off | AMD | [README-gfx906-qwen4.md](../README-gfx906-qwen4.md) |
+| `STRATA_EXPERT_I8_KQUANTS` | text | NVIDIA and AMD | [README-gfx906-qwen4.md](../README-gfx906-qwen4.md) |
 | `STRATA_EXPERT_NIBBLE` | on / off | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md), [release-notes-0.2.7.md](release-notes-0.2.7.md) |
 | `STRATA_EXPERT_NIBBLE_FMTS` | on / off | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_EXPERT_NIBBLE_RECHECK` | on / off | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
@@ -563,7 +565,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WATCHDOG_S` | text | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 
-## Switches that go back to earlier behaviour (263)
+## Switches that go back to earlier behaviour (265)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -586,6 +588,7 @@ version made it the default.
 | `STRATA_DF2_BF16_RING` | on / off | NVIDIA and AMD | - | - |
 | `STRATA_DF2_CTX_BATCH` | on / off | NVIDIA and AMD | v0.2.19 | - |
 | `STRATA_DOT_X4` | text | CPU | v0.2.21 | - |
+| `STRATA_EXACT` | on / off | NVIDIA and AMD | - | [README-gfx906-qwen4.md](../README-gfx906-qwen4.md) |
 | `STRATA_EXPERT_I8` | text | NVIDIA and AMD | v0.2.16 | - |
 | `STRATA_FILE_TIER_IDLE` | number | NVIDIA and AMD | v0.2.16 | [DETAILS.md](DETAILS.md) |
 | `STRATA_GFX1151_CHUNK` | text | AMD | v0.2.16 | [release-notes-0.2.3.md](release-notes-0.2.3.md), [STRIX_HALO.md](STRIX_HALO.md), [STRIX_HALO_WINDOWS.md](STRIX_HALO_WINDOWS.md) |
@@ -757,6 +760,7 @@ version made it the default.
 | `STRATA_Q2_WARP` | on / off | NVIDIA and AMD | v0.2.16 | [DETAILS.md](DETAILS.md) |
 | `STRATA_Q36_CHUNK` | number | NVIDIA and AMD | v0.2.16 | [QWEN36.md](QWEN36.md) |
 | `STRATA_Q36_KEEP_STAGING` | on / off | NVIDIA and AMD | v0.2.17 | - |
+| `STRATA_Q4_ARCH_EXACT` | on / off | NVIDIA and AMD | - | [README-gfx906-qwen4.md](../README-gfx906-qwen4.md) |
 | `STRATA_Q4_ATTN_EAGER` | on / off | NVIDIA and AMD | v0.2.26 | - |
 | `STRATA_Q4_D_ARGMAX` | on / off | NVIDIA and AMD | v0.2.28 | - |
 | `STRATA_Q4_D_HC` | on / off | NVIDIA and AMD | v0.2.28 | - |

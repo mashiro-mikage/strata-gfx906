@@ -28,6 +28,30 @@ The tuning switches are `STRATA_MMVQ_WAVE_R=2` for the two-row wave64 path and `
 
 The v0.2.29 engine reads the ISTA-DASLab GGUFs on gfx906. Build it with the same settings above. Prepare the GSQ-RCO trunk with the upstream splitter and make its native pack with the BF16 compatibility option. Use the existing n-gram shard as the PLE input if it is available. The A/B below shares the UD-Q4_K_XL IQ4_NL table and uses the updated 2026-12-07 Qwen MTP packed with IQ4_NL experts and a four-token MTP window. [Upstream model setup](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/QWEN4_35B.md#14-ista-das-gsq-rco-files-iq2_s-iq3_xxs-iq3_s) · [ISTA-DASLab GGUFs](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)
 
+### INT8 prefill on gfx906
+
+For the built-in Qwen4 geometry, set `STRATA_EXPERT_I8_KQUANTS` to 2 in the engine environment to use INT8 prefill for eligible Q2_K and Q3_K experts. A value of 1 selects Q3_K only. With the variable unset or set to 0, these formats use the original prefill path. Setting `STRATA_EXACT` or `STRATA_Q4_ARCH_EXACT` to 1 also keeps the original path for these formats.
+
+The separate `STRATA_EXPERT_I8_IQ4XS_DOWN=1` switch enables INT8 for eligible IQ4_XS down projections. This was used for the Q4_K_S experiment, where 27 of 40 layers used INT8. It defaults to off and respects the exact-mode switches. INT8 prefill can change generated text by rounding the prompt computations differently.
+
+The implementation builds on the upstream Q3_K and Q2_K prefill proposals and reuses the IQ4_XS down projection approach. [Q3_K](https://github.com/Niko1221/Strata/pull/9914) · [Q2_K](https://github.com/Niko1221/Strata/pull/9921) · [IQ down](https://github.com/Niko1221/Strata/pull/8738)
+
+#### Q3_K with INT8 prefill
+
+We tested the published engine build on one Radeon VII with ROCm 7.14 and compared it with the original prefill path. Both runs used the same GSQ-RCO Q3_K trunk, a 256K limit, and the same four-token MTP setup. We drew 36 evenly spaced tasks from HumanEval+ v0.1.10. Each coding prompt had 780 to 808 input tokens, high reasoning, greedy decoding, and a 4,096-token output cap. The INT8 run used all 40 routed-expert layers without the few-row fallback.
+
+| Measurement | FP16 prefill | INT8 prefill |
+| --- | ---: | ---: |
+| HumanEval base tests | 32/36 | 33/36 |
+| HumanEval+ base and extra tests | 32/36 | 33/36 |
+| Median time to first token | 2.71 s | 1.13 s |
+| Coding prompt prefill | 294.7 tok/s | 716.2 tok/s |
+| Coding output decode | 97.4 tok/s | 97.7 tok/s |
+| Prefill for the same 261,632-token archive | 818.3 tok/s | 923.8 tok/s |
+| Codes recovered from the archive | 3/3 | 3/3 |
+
+On the extra tests, 0 tasks passed only with FP16 prefill and 1 passed only with INT8 prefill. The output cap was reached on 2 FP16 and 3 INT8 replies. The long-context baseline comes from a previous run of the same Q3_K model, prompt, and settings.
+
 ### Paired code quality and speed on v0.2.29
 
 We ran all 164 HumanEval+ v0.1.10 exercises once per model, with low reasoning, greedy decoding and a 1,024-token output limit. The same prompts, binary and draft pack were used for both. The evaluator ran the Python solutions in a container without network access. [HumanEval+ benchmark](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10)

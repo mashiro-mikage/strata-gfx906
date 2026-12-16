@@ -261,6 +261,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
   # plan v0.3 P6: the GGUF block layouts and codebook grids for the i-quant formats (third_party/ggml/ggml-common.h forwards to include/strata/quant/strata-quant-common.h)
   target_include_directories(strata_kernels PRIVATE third_party/ggml)
+  if(STRATA_HIP_GFX906 AND STRATA_GEOMETRY STREQUAL "q4_lite" AND NOT STRATA_GEOMETRY_FILE)
+    # Admit the prompt formats only for the built-in Qwen4 shape, without enabling other Q4 paths.
+    set_property(SOURCE src/kernels/cuda/iq_kernels.cu APPEND PROPERTY
+      COMPILE_DEFINITIONS STRATA_GFX906_Q4_LITE_I8=1)
+  endif()
   # Match the pinned llama.cpp CUDA arithmetic contract for this adapter only.
   if(STRATA_ENABLE_CUDA)
     set_source_files_properties(src/kernels/cuda/native_mmvq.cu src/kernels/cuda/native_bf16.cu
@@ -989,6 +994,46 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(native_i8_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME native_i8_parity COMMAND native_i8_parity)
   set_tests_properties(native_i8_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_test(NAME native_i8_q3k_default COMMAND native_i8_parity --q3k-off)
+  set_tests_properties(native_i8_q3k_default PROPERTIES SKIP_RETURN_CODE 77
+    ENVIRONMENT "STRATA_EXPERT_I8=1" ENVIRONMENT_MODIFICATION "STRATA_EXPERT_I8_KQUANTS=unset:")
+  add_test(NAME native_i8_q3k_off COMMAND native_i8_parity --q3k-off)
+  set_tests_properties(native_i8_q3k_off PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=0")
+  add_test(NAME native_i8_q2k_default COMMAND native_i8_parity --q2k-off)
+  set_tests_properties(native_i8_q2k_default PROPERTIES SKIP_RETURN_CODE 77
+    ENVIRONMENT "STRATA_EXPERT_I8=1" ENVIRONMENT_MODIFICATION "STRATA_EXPERT_I8_KQUANTS=unset:")
+  add_test(NAME native_i8_q2k_off COMMAND native_i8_parity --q2k-off)
+  set_tests_properties(native_i8_q2k_off PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=0")
+  if(STRATA_GEOMETRY STREQUAL "q4_lite" AND NOT STRATA_GEOMETRY_FILE)
+    add_test(NAME native_i8_q3k COMMAND native_i8_parity --q3k)
+    set_tests_properties(native_i8_q3k PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+      ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=1")
+    add_test(NAME native_i8_q3k_prompt_off COMMAND native_i8_parity --q3k-prompt-off)
+    set_tests_properties(native_i8_q3k_prompt_off PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "STRATA_EXPERT_I8=0;STRATA_EXPERT_I8_KQUANTS=1")
+    add_test(NAME native_i8_q3k_exact COMMAND native_i8_parity --q3k-off)
+    set_tests_properties(native_i8_q3k_exact PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=1;STRATA_EXACT=1")
+    add_test(NAME native_i8_q2k COMMAND native_i8_parity --q2k)
+    set_tests_properties(native_i8_q2k PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+      ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=2")
+    add_test(NAME native_i8_q2k_prompt_off COMMAND native_i8_parity --q2k-prompt-off)
+    set_tests_properties(native_i8_q2k_prompt_off PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "STRATA_EXPERT_I8=0;STRATA_EXPERT_I8_KQUANTS=2")
+    add_test(NAME native_i8_q2k_exact COMMAND native_i8_parity --q2k-off)
+    set_tests_properties(native_i8_q2k_exact PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=2;STRATA_EXACT=1")
+    if(STRATA_HIP_GFX906)
+      add_test(NAME native_i8_gfx906_iq4xs_down COMMAND native_i8_parity --iq4xs-down)
+      set_tests_properties(native_i8_gfx906_iq4xs_down PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+        ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=2;STRATA_EXPERT_I8_IQ4XS_DOWN=1")
+    endif()
+  else()
+    add_test(NAME native_i8_q3k_other_shape COMMAND native_i8_parity --q3k-off)
+    set_tests_properties(native_i8_q3k_other_shape PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=1")
+    add_test(NAME native_i8_q2k_other_shape COMMAND native_i8_parity --q2k-off)
+    set_tests_properties(native_i8_q2k_other_shape PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "STRATA_EXPERT_I8=1;STRATA_EXPERT_I8_KQUANTS=2")
+  endif()
   add_executable(mmvf_rows_parity src/kernels/mmvf_rows_parity.cpp)
   target_include_directories(mmvf_rows_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(mmvf_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
