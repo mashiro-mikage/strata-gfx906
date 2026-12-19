@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Radeon VII (gfx906) NemoChonk branch.** See the [gfx906 build and benchmark notes](README-gfx906-nemochonk.md) for the tested native Compact model configuration.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="app/host/public/brand/strata-lockup-dark.svg">

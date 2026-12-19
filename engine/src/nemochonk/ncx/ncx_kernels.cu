@@ -842,6 +842,22 @@ void launch_gemv_dm_f32(const int8_t* q, const float* sc, const __nv_bfloat16* x
 
 // ncx gbench: trunk GEMV variants on the real shapes with rotating weight buffers (the memory-side cache must not serve the repeats)
 int gemv_bench_main() {
+#if defined(STRATA_USE_HIP)
+    if (sm86q::gfx906_s3_perm_enabled()) {
+        unsigned* bad = nullptr;
+        unsigned mismatches = 0;
+        if (cudaMalloc(&bad, sizeof(unsigned)) != cudaSuccess) return 1;
+        if (cudaMemset(bad, 0, sizeof(unsigned)) != cudaSuccess) {
+            cudaFree(bad);
+            return 1;
+        }
+        sm86q::k_s3_perm_check<<<16, 256>>>(bad);
+        const auto status = cudaMemcpy(&mismatches, bad, sizeof(unsigned), cudaMemcpyDeviceToHost);
+        cudaFree(bad);
+        std::printf("gfx906 S3 perm decode: %u / 4096 mismatches\n", mismatches);
+        if (status != cudaSuccess || mismatches != 0) return 1;
+    }
+#endif
     struct Shape { int N, K; const char* what; };
     const Shape shapes[] = {{18528, 3072, "gdp in"}, {3072, 1536, "gdp wo"}, {4096, 3072, "dsa wq / shared w1"}, {3072, 4096, "dsa wo / shared w2"},
                             {12288, 3072, "dense w1"}, {3072, 12288, "dense w2"}, {262144, 3072, "lm head"}};

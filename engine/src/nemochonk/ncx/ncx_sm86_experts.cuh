@@ -111,8 +111,55 @@ __device__ __forceinline__ int unit_int(const SbRaw& r, int x0, int x1, const ui
         return __dp4a((int)lut[i1], x1, s);
     }
 }
-template <int C, bool X16>
+// gfx906: unpack four S3 codes to byte selectors and use v_perm_b32 to
+// obtain the signed weights directly. This avoids the 16 KiB per-block S3 LUT.
+#if defined(STRATA_USE_HIP)
+// Evaluated once for the HIP engine's current device. Keep the experiment
+// opt-in and restricted to the tested architecture.
+inline bool gfx906_s3_perm_enabled() {
+    static const bool enabled = []() {
+        const char* v = std::getenv("NCX_GFX906_S3_PERM");
+        if (!v || std::atoi(v) == 0) return false;
+        int device = 0;
+        cudaDeviceProp prop{};
+        if (cudaGetDevice(&device) != cudaSuccess || cudaGetDeviceProperties(&prop, device) != cudaSuccess) return false;
+        const char* arch = prop.gcnArchName;
+        return std::strncmp(arch, "gfx906", 6) == 0 && (arch[6] == '\0' || arch[6] == ':');
+    }();
+    return enabled;
+}
+__device__ __forceinline__ int s3_i8_perm(uint32_t i) {
+    uint32_t low = i & 255u;
+    low = (low | (low << 12)) & 0x000f000fu;
+    low = (low | (low << 6)) & 0x03030303u;
+    const uint32_t high = ((i >> 8) * 0x00204081u) & 0x01010101u;
+    const uint32_t sel = low | (high << 2);
+    return (int)__builtin_amdgcn_perm(0x07050301u, 0xfffdfbf9u, sel);
+}
+__global__ void k_s3_perm_check(unsigned* mismatches) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= 4096) return;
+    uint32_t expected = 0;
+    for (int k = 0; k < 4; ++k) {
+        const int q = ((i >> (2 * k)) & 3) + 4 * ((i >> (8 + k)) & 1);
+        expected |= (uint32_t)((2 * q - 7) & 255) << (8 * k);
+    }
+    if ((uint32_t)s3_i8_perm(i) != expected) atomicAdd(mismatches, 1u);
+}
+#endif
+
+template <int C, bool X16, bool DIRECT_S3 = false>
 __device__ __forceinline__ float unit_val(const SbRaw& r, int2 xh, int2 xl, const uint32_t* lut) {
+#if defined(STRATA_USE_HIP)
+    if constexpr (C == DC_S3 && DIRECT_S3) {
+        const uint32_t i0 = (r.a & 0xffu) | ((r.b & 15u) << 8);
+        const uint32_t i1 = ((r.a >> 8) & 0xffu) | ((r.b >> 4) << 8);
+        const int w0 = s3_i8_perm(i0), w1 = s3_i8_perm(i1);
+        int s = __dp4a(w1, xh.y, __dp4a(w0, xh.x, 0));
+        if constexpr (X16) s = s * 256 + __dp4a(w1, xl.y, __dp4a(w0, xl.x, 0));
+        return (float)s * (0.5f * r.eff);
+    }
+#endif
     int s = unit_int<C>(r, xh.x, xh.y, lut);
     if constexpr (X16) s = s * 256 + unit_int<C>(r, xl.x, xl.y, lut);
     return (float)s * (C == DC_S3 ? 0.5f * r.eff : r.eff);
@@ -135,7 +182,7 @@ __device__ __forceinline__ float mx_val(uint32_t w, int2 xh, int2 xl, uint32_t e
 // matrix is rotated), quantisation of the 128 outputs -> aq[p][plane][chunk*128 ..], scale -> as[p][chunk].
 // aq layout per pair: 8192 bytes, hi plane at 0, lo plane at 4096 (X16 only).
 // ------------------------------------------------------------------------------------------------
-template <int C, bool X16>
+template <int C, bool X16, bool DIRECT_S3 = false>
 __device__ __forceinline__ void w1_group(const ExpDesc& d, int r0, int lane, const int2 (&xh)[3], const int2 (&xlo)[3], const float (&xl)[3],
                                          const uint8_t* e8p, const uint32_t* lut, float (&acc)[4]) {
     constexpr int ROWS = 4096, COLS = 768;
@@ -171,7 +218,7 @@ __device__ __forceinline__ void w1_group(const ExpDesc& d, int r0, int lane, con
         for (int j = 0; j < 4; ++j) {
             float a = 0.f;
             #pragma unroll
-            for (int sbi = 0; sbi < COLS / 256; ++sbi) a = fmaf(unit_val<C, X16>(rr[j][sbi], xh[sbi], xlo[sbi], lut), xl[sbi], a);
+            for (int sbi = 0; sbi < COLS / 256; ++sbi) a = fmaf(unit_val<C, X16, DIRECT_S3>(rr[j][sbi], xh[sbi], xlo[sbi], lut), xl[sbi], a);
             acc[j] = a;
         }
     }
@@ -192,7 +239,7 @@ __device__ __forceinline__ void w1_mx_load(const ExpDesc& d, int r0, int lane, u
         }
 }
 
-template <bool X16>
+template <bool X16, bool DIRECT_S3 = false>
 __global__ void __launch_bounds__(256) k_w1q(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,
                                              const __nv_bfloat16* __restrict__ zb, const uint8_t* __restrict__ e8p, int K10, float clamp_scale,
                                              int8_t* __restrict__ aq, float* __restrict__ asc) {
@@ -201,13 +248,13 @@ __global__ void __launch_bounds__(256) k_w1q(const ExpDesc* __restrict__ tab, co
     __shared__ __align__(16) int8_t xr[X16 ? COLS : 16];
     __shared__ float xsc[6];
     __shared__ __align__(16) float hs[128];
-    __shared__ __align__(16) uint32_t lut[4096];
+    __shared__ __align__(16) uint32_t lut[DIRECT_S3 ? 1 : 4096];
     const int p = pl ? pl[blockIdx.y] : blockIdx.y;
     const int t = p / K10;
     const ExpDesc d = tab[ids[p]];
     if (d.base == nullptr) return;  // sp-moe: expert not in the pool (device-side residency table): another launch computes this pair
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    if (d.c1 == DC_S3) init_s3_lut(lut);
+    if constexpr (!DIRECT_S3) { if (d.c1 == DC_S3) init_s3_lut(lut); }
     const int chunk = blockIdx.x;
     // sp-micro: MXFP4 weights do not depend on the activation: request group 0 now, so its DRAM latency overlaps the prologue below
     const bool mx = d.c1 == DC_MX;
@@ -265,8 +312,8 @@ __global__ void __launch_bounds__(256) k_w1q(const ExpDesc* __restrict__ tab, co
         for (int g = 0; g < 4; ++g) {
             const int r0 = chunk * 128 + warp * 16 + g * 4;
             float acc[4];
-            if (d.c1 == DC_E8P) w1_group<DC_E8P, X16>(d, r0, lane, xh, xlo, xl, e8p, lut, acc);
-            else w1_group<DC_S3, X16>(d, r0, lane, xh, xlo, xl, e8p, lut, acc);
+            if (d.c1 == DC_E8P) w1_group<DC_E8P, X16, DIRECT_S3>(d, r0, lane, xh, xlo, xl, e8p, lut, acc);
+            else w1_group<DC_S3, X16, DIRECT_S3>(d, r0, lane, xh, xlo, xl, e8p, lut, acc);
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 const float v = warp_sum(acc[j]);
@@ -292,7 +339,7 @@ __global__ void __launch_bounds__(256) k_w1q(const ExpDesc* __restrict__ tab, co
 // ------------------------------------------------------------------------------------------------
 // Second matrix: block = 8*RW rows of one pair, a warp owns RW rows and walks the 16 superblocks of each.
 // ------------------------------------------------------------------------------------------------
-template <int C, int RW, bool X16>
+template <int C, int RW, bool X16, bool DIRECT_S3 = false>
 __device__ __forceinline__ void w2_rows(const ExpDesc& d, int r0, int lane, const int8_t* xq, const int8_t* xr, const float* xsc,
                                         const uint8_t* e8p, const uint32_t* lut, float (&acc)[RW]) {
     constexpr int ROWS = 768, COLS = 4096;
@@ -340,7 +387,7 @@ __device__ __forceinline__ void w2_rows(const ExpDesc& d, int r0, int lane, cons
                 if constexpr (X16) xlo = *reinterpret_cast<const int2*>(xr + (s0 + u) * 256 + lane * 8);
                 const float xl = xsc[(s0 + u) * 2 + (lane >> 4)];
                 #pragma unroll
-                for (int j = 0; j < RW; ++j) acc[j] = fmaf(unit_val<C, X16>(rr[j][u], xh, xlo, lut), xl, acc[j]);
+                for (int j = 0; j < RW; ++j) acc[j] = fmaf(unit_val<C, X16, DIRECT_S3>(rr[j][u], xh, xlo, lut), xl, acc[j]);
             }
         }
     }
@@ -376,7 +423,7 @@ __device__ __forceinline__ void w2_mx_mul(int i0, int lane, const int8_t* xq, co
     }
 }
 
-template <int RW, bool X16>
+template <int RW, bool X16, bool DIRECT_S3 = false>
 __global__ void __launch_bounds__(256) k_w2q(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,
                                              const int8_t* __restrict__ aq, const float* __restrict__ asc, const uint8_t* __restrict__ e8p,
                                              float* __restrict__ y) {
@@ -384,12 +431,12 @@ __global__ void __launch_bounds__(256) k_w2q(const ExpDesc* __restrict__ tab, co
     __shared__ __align__(16) int8_t xq[COLS];
     __shared__ __align__(16) int8_t xr[X16 ? COLS : 16];
     __shared__ float xsc[32];
-    __shared__ __align__(16) uint32_t lut[4096];
+    __shared__ __align__(16) uint32_t lut[DIRECT_S3 ? 1 : 4096];
     const int p = pl ? pl[blockIdx.y] : blockIdx.y;
     const ExpDesc d = tab[ids[p]];
     if (d.base == nullptr) return;  // see k_w1q
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    if (d.c2 == DC_S3) init_s3_lut(lut);
+    if constexpr (!DIRECT_S3) { if (d.c2 == DC_S3) init_s3_lut(lut); }
     const int r0 = blockIdx.x * (8 * RW) + warp * RW;
     // sp-micro: MXFP4 words of the first half of the rows are requested before the activation is staged and the barrier is passed
     const bool mx = d.c2 == DC_MX;
@@ -408,8 +455,8 @@ __global__ void __launch_bounds__(256) k_w2q(const ExpDesc* __restrict__ tab, co
         w2_mx_load<RW>(d, r0, lane, 8, wb, eb);  // second half in flight while the first is multiplied
         w2_mx_mul<RW, X16>(0, lane, xq, xr, xsc, wa, ea, acc);
         w2_mx_mul<RW, X16>(8, lane, xq, xr, xsc, wb, eb, acc);
-    } else if (d.c2 == DC_E8P) w2_rows<DC_E8P, RW, X16>(d, r0, lane, xq, xr, xsc, e8p, lut, acc);
-    else w2_rows<DC_S3, RW, X16>(d, r0, lane, xq, xr, xsc, e8p, lut, acc);
+    } else if (d.c2 == DC_E8P) w2_rows<DC_E8P, RW, X16, DIRECT_S3>(d, r0, lane, xq, xr, xsc, e8p, lut, acc);
+    else w2_rows<DC_S3, RW, X16, DIRECT_S3>(d, r0, lane, xq, xr, xsc, e8p, lut, acc);
     #pragma unroll
     for (int j = 0; j < RW; ++j) {
         const float v = warp_sum(acc[j]);
@@ -420,6 +467,20 @@ __global__ void __launch_bounds__(256) k_w2q(const ExpDesc* __restrict__ tab, co
 // mode: g_expert_mode (kbench: 1 = first matrix only, 2 = second only); i8: 1 = int8 activations, 2 = 16-bit (two int8 planes)
 inline void launch_pairs_q(const ExpDesc* tab, const int* ids, const int* pl, int np, int K10, float clamp_scale, const uint8_t* e8p,
                            ExpertScratch& sc, cudaStream_t st, int mode, int i8) {
+#if defined(STRATA_USE_HIP)
+    if (gfx906_s3_perm_enabled()) {
+        if (mode != 2) {
+            if (i8 >= 2) k_w1q<true, true><<<dim3(4096 / 128, np), 256, 0, st>>>(tab, ids, pl, sc.z, e8p, K10, clamp_scale, sc.aq, sc.as);
+            else k_w1q<false, true><<<dim3(4096 / 128, np), 256, 0, st>>>(tab, ids, pl, sc.z, e8p, K10, clamp_scale, sc.aq, sc.as);
+        }
+        if (g_probe) g_probe("x_w1");
+        if (mode != 1) {
+            if (i8 >= 2) k_w2q<2, true, true><<<dim3(768 / 16, np), 256, 0, st>>>(tab, ids, pl, sc.aq, sc.as, e8p, sc.y);
+            else k_w2q<2, false, true><<<dim3(768 / 16, np), 256, 0, st>>>(tab, ids, pl, sc.aq, sc.as, e8p, sc.y);
+        }
+        return;
+    }
+#endif
     if (mode != 2) {
         if (i8 >= 2) k_w1q<true><<<dim3(4096 / 128, np), 256, 0, st>>>(tab, ids, pl, sc.z, e8p, K10, clamp_scale, sc.aq, sc.as);
         else k_w1q<false><<<dim3(4096 / 128, np), 256, 0, st>>>(tab, ids, pl, sc.z, e8p, K10, clamp_scale, sc.aq, sc.as);

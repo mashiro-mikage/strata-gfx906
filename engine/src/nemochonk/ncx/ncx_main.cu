@@ -381,8 +381,9 @@ struct Engine {
     // CPU compute of pool misses (decode): threads (-1 auto, 0 off), promotion threshold, host buffers
     // decode copy overlap (Ampere class and any pool run): the routed branch is split around the mixer + shared expert so the PCIe copies of the missed experts run on a second stream while the mixer computes
     bool pool_overlap = std::getenv("NCX_POOL_OVERLAP") == nullptr || std::atoi(std::getenv("NCX_POOL_OVERLAP")) != 0;
-    bool pool_heat = std::getenv("NCX_POOL_HEAT") != nullptr && std::atoi(std::getenv("NCX_POOL_HEAT")) != 0;  // admit a missed expert into the pool only when it is hotter than the LRU victim, else compute it from a scratch slot
+    bool pool_heat = std::getenv("NCX_POOL_HEAT") != nullptr && std::atoi(std::getenv("NCX_POOL_HEAT")) != 0;  // admit a missed expert into the pool only when it is hotter than the selected victim, else compute it from a scratch slot
     int heat_rows = 0;
+    bool pool_heat_victim = std::getenv("NCX_POOL_HEAT_VICTIM") && std::atoi(std::getenv("NCX_POOL_HEAT_VICTIM")) != 0;  // prefer the least-used expert within a slot size class
     bool pool_fuse = std::getenv("NCX_POOL_FUSE") == nullptr || std::atoi(std::getenv("NCX_POOL_FUSE")) != 0;
     cudaStream_t stc = nullptr;
     cudaEvent_t ev_copy = nullptr, ev_ids = nullptr;
@@ -889,7 +890,7 @@ struct Engine {
     void run_moe_pool(Layer& l, int T, int phase = 0);  // phase 0: all at once; 1: request the router ids, 3: classify + start the copies, 2: finish (decode copy overlap)
     void fetch_expert(int g, int slot, cudaStream_t s = nullptr);
     void pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T);
-    int pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need);
+    int pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need, bool heat_victim = false);
     void forward(const int* ids, int T);
     void run_gdp(Layer& l, int T, bool skip_wo = false);  // skip_wo: stop before the output projection (the caller fuses it with the residual write)
     void run_dsa(Dsa& d, int p0, int T, bool skip_wo = false);
@@ -1637,20 +1638,28 @@ void Engine::fetch_expert(int g, int slot, cudaStream_t cs) {
     tier.fetch_bytes += x.bytes;
 }
 
-// least recently used slot that is not protected (hot region only unless allow_scratch)
-int Engine::pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need) {
+// Select an unprotected slot in the requested hot or scratch region.
+int Engine::pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need, bool heat_victim) {
     const int lo = hot_region ? 0 : tier.nhot;
     const int hi = hot_region ? tier.nhot : tier.nslots;
-    // slots are exact-size: take the LRU slot of the same size class first, else the LRU of any slot that is large enough
+    // Prefer exact-size slots; select by LRU, or by decayed expert use with LRU as a tie-breaker.
     int best = -1, best_any = -1;
     uint64_t bl = ~0ull, bl_any = ~0ull;
+    float bh = 0.f, bh_any = 0.f;
     for (int s = lo; s < hi; ++s) {
         if (protect[(size_t)s]) continue;
         const uint32_t cap = tier.slot_cap[(size_t)s];
         if (cap < need) continue;
         const uint64_t lu = tier.last[(size_t)s];
-        if (cap == need) { if (lu < bl) { bl = lu; best = s; } }
-        else if (lu < bl_any) { bl_any = lu; best_any = s; }
+        const int g = tier.slot_g[(size_t)s];
+        const float heat = heat_victim && g >= 0 ? tier.heat[(size_t)g] : 0.f;
+        if (cap == need) {
+            if (best < 0 || heat < bh || (heat == bh && lu < bl)) {
+                bh = heat; bl = lu; best = s;
+            }
+        } else if (best_any < 0 || heat < bh_any || (heat == bh_any && lu < bl_any)) {
+            bh_any = heat; bl_any = lu; best_any = s;
+        }
     }
     return best >= 0 ? best : best_any;
 }
@@ -1845,7 +1854,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
         }
         for (int e : missing) {
             const int g = base_g + e;
-            const int s = pick_victim(protect, true, pack.experts[(size_t)g].bytes);
+            const int s = pick_victim(protect, true, pack.experts[(size_t)g].bytes, pool_heat && pool_heat_victim);
             if (s < 0) { std::fprintf(stderr, "expert pool deadlock (overlap)\n"); std::exit(7); }
             if (pool_heat) {
                 tier.heat[(size_t)g] += 1.f;
