@@ -41,8 +41,11 @@ void set_grouped_f16(bool on);  // sp-pp-old: FP16 wmma grouped experts (sm_70 /
 void set_bw_experts(bool on);  // sp-pp-bw: sm_120 block-scaled MXFP4 MMA experts for the grouped prefill path (no-op elsewhere)
 void set_expert_rows(int t);  // rows of the forward call about to launch experts (grouped TF32 path: only chunks of >= 32 rows)
 void launch_expert_prep(const __nv_bfloat16* z, int T, ExpertScratch& sc, cudaStream_t st);
+bool gfx906_pair_prefill_enabled(int T);
+// The first paired_count entries are same-expert quartets. The first paired_w2_count
+// of those also use the shared W2 kernel; the remaining entries use ordinary W2.
 void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
-                         const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st);
+                         const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st, int paired_count = 0, int paired_w2_count = 0);
 void launch_expert_combine(const float* y, const float* wts, int T, int K10, __nv_bfloat16* z_out, cudaStream_t st);
 void launch_relayout_s8(const uint8_t* raw, size_t nsb, int8_t* q, float* sc, cudaStream_t st);
 void launch_xprep(const __nv_bfloat16* x, int M, int K, bool fwht, float* xh, cudaStream_t st);

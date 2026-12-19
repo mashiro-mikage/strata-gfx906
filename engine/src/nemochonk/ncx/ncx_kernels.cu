@@ -394,6 +394,7 @@ __global__ void k_expert_combine(const float* __restrict__ y, const float* __res
 
 // int8 dp4a expert kernels (Ampere class); on AMD they run on v_dot4 (sudot4) through the hip_compat __dp4a, MXFP4 decode through v_perm
 #include "ncx_sm86_experts.cuh"
+#include "ncx_gfx906_pairs.cuh"
 
 void (*g_probe)(const char*) = nullptr;
 int g_expert_i8 = 0;
@@ -450,12 +451,46 @@ void set_expert_shapes(int w1r, int w2p, int int8) { g_w1r = w1r; g_w2p = w2p; g
 void launch_expert_prep(const __nv_bfloat16* z, int T, ExpertScratch& sc, cudaStream_t st) {
     sc.z = z;  // the latent transform now happens inside the w1 kernel (no separate launch)
 }
+bool gfx906_pair_prefill_enabled(int T) {
+#if defined(STRATA_USE_HIP)
+    static const bool enabled = []() {
+        const char* v = std::getenv("NCX_GFX906_PAIR_PREFILL");
+        return v && std::atoi(v) == 1;
+    }();
+    return T >= 32 && g_expert_i8 >= 2 && enabled && sm86q::gfx906_s3_perm_enabled();
+#else
+    (void)T;
+    return false;
+#endif
+}
 // run the pairs in d_pairs[0..np) (or all T*K10 pairs when d_pairs == nullptr); tab is indexed by expert id
 void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
-                         const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st) {
+                         const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st, int paired_count, int paired_w2_count) {
     if (np <= 0) return;
     static const int x_skip = std::getenv("NCX_X_SKIP") ? std::atoi(std::getenv("NCX_X_SKIP")) : 0;  // sp-moe experiment: 1 = skip the expert kernels (garbage output, upper bound of what a faster kernel can give)
     if (x_skip == 1) return;
+#if defined(STRATA_USE_HIP)
+    if (paired_count > 0) {
+        if (g_probe) g_probe("x_prep");
+        if (g_expert_mode != 2)
+            gfx906p::k_w1_pair<4><<<dim3(4096 / 128, paired_count / 4), 256, 0, st>>>(tab, d_ids, d_pairs, sc.z, e8p, K10, clamp_scale, sc.aq, sc.as);
+        if (g_probe) g_probe("x_w1");
+        if (g_expert_mode != 1) {
+            const int grouped = paired_w2_count;
+            if (grouped > 0)
+                gfx906p::k_w2_pair<<<dim3(768 / 16, grouped / 2), 256, 0, st>>>(tab, d_ids, d_pairs, sc.aq, sc.as, e8p, sc.y);
+            if (grouped < paired_count)
+                sm86q::k_w2q<2, true, true><<<dim3(768 / 16, paired_count - grouped), 256, 0, st>>>(tab, d_ids, d_pairs + grouped, sc.aq, sc.as, e8p, sc.y);
+        }
+        if (g_probe) g_probe("x_w2");
+        d_pairs += paired_count;
+        np -= paired_count;
+        if (np == 0) return;
+    }
+#else
+    (void)paired_count;
+    (void)paired_w2_count;
+#endif
     if (launch_expert_pairs_grouped_h(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st)) return;
     if (launch_expert_pairs_grouped(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st)) return;
     if (g_probe) g_probe("x_prep");

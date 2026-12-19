@@ -1665,13 +1665,19 @@ int Engine::pick_victim(const std::vector<char>& protect, bool hot_region, uint3
 }
 
 // MoE routed branch in POOL mode: needs the router ids on the host
+static bool gfx906_pair_codec_supported(int c) {
+    return c == ncx::C_S3_K || c == ncx::C_S2_E8P || c == ncx::C_MXFP4;
+}
+
 void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T) {
     // sp-moe: a decode step (T <= 8) stages the table and the pair list in PINNED ring buffers: cudaMemcpyAsync from pageable memory is staged by the driver and
     // blocks the host for ~10-20 us each (2 per layer, 28 layers), while the GPU idles behind it. The ring is safe because the host waits for the router ids of every layer
     // (all earlier copies have run by then) and a layer makes at most 3 calls. Prefill groups keep the pageable path (several groups per layer, no wait between them).
     const bool ring = (T <= 8) && h_tab_ring != nullptr;
     std::vector<ncx::ExpDesc> tab_v;
-    std::vector<int> pairs_v;
+    std::vector<int> pairs_v, w1_only, unpaired;
+    const bool pair_prefill = ncx::gfx906_pair_prefill_enabled(T);
+    int paired_count = 0, paired_w2_count = 0;
     ncx::ExpDesc* tab = nullptr;
     int* pairs = nullptr;
     int npairs = 0;
@@ -1690,13 +1696,32 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
         ncx::ExpDesc d = h_tab_meta[(size_t)g];
         d.base = tier.d_pool + tier.slot_off[(size_t)tier.res[(size_t)g]];
         tab[(size_t)e] = d;
-        for (int p : by_e[(size_t)e]) { if (ring) pairs[npairs++] = p; else pairs_v.push_back(p); }
+        const auto& ep = by_e[(size_t)e];
+        if (pair_prefill) {
+            // Compact's paired kernels implement MXFP4, S3_K and E8P.
+            // Keep other codecs and incomplete quartets in the ordinary path.
+            constexpr size_t group_size = 4;
+            const size_t count = gfx906_pair_codec_supported(d.c1) && gfx906_pair_codec_supported(d.c2) ? (ep.size() / group_size * group_size) : 0;
+            const auto split = ep.begin() + count;
+            // S3 W2 runs faster in the original kernel on Vega 20.
+            auto& grouped = d.c2 == ncx::C_S3_K ? w1_only : pairs_v;
+            grouped.insert(grouped.end(), ep.begin(), split);
+            unpaired.insert(unpaired.end(), split, ep.end());
+        } else {
+            for (int p : ep) { if (ring) pairs[npairs++] = p; else pairs_v.push_back(p); }
+        }
+    }
+    if (pair_prefill) {
+        paired_w2_count = (int)pairs_v.size();
+        pairs_v.insert(pairs_v.end(), w1_only.begin(), w1_only.end());
+        paired_count = (int)pairs_v.size();
+        pairs_v.insert(pairs_v.end(), unpaired.begin(), unpaired.end());
     }
     if (!ring) { pairs = pairs_v.data(); npairs = (int)pairs_v.size(); }
     CK(cudaMemcpyAsync(d_tab, tab, (size_t)NEXP * sizeof(ncx::ExpDesc), cudaMemcpyHostToDevice, st));
     CK(cudaMemcpyAsync(d_pairs, pairs, (size_t)npairs * 4, cudaMemcpyHostToDevice, st));
     ncx::set_expert_rows(T);
-    ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs, npairs, TOPK, CLAMP, d_e8p, xs, st);
+    ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs, npairs, TOPK, CLAMP, d_e8p, xs, st, paired_count, paired_w2_count);
 }
 
 void Engine::run_moe_pool(Layer& l, int T, int phase) {
@@ -2836,6 +2861,81 @@ int main(int argc, char** argv) {
                     mean += r / (double)ids.size();
                 }
                 std::printf("      int8 path vs float path: per-pair relL2 mean %.4f worst %.4f\n", mean, worst);
+            }
+            constexpr int group_size = 4;
+            if (Tk >= group_size && Tk % group_size == 0 && ncx::gfx906_pair_prefill_enabled(32) &&
+                std::all_of(ids.begin(), ids.end(), [&](int id) {
+                    const auto& expert = e.pack.expert(3, id);
+                    return gfx906_pair_codec_supported(expert.c1) && gfx906_pair_codec_supported(expert.c2);
+                })) {
+                // Exercise same-expert token groups across every codec class.
+                // Verify both quantized w1 outputs and final w2 values against
+                // the ordinary x16 path, then time identical pair lists.
+                auto paired_ids = ids;
+                std::vector<int> order, w1_only_order;
+                for (int t = 0; t < Tk; t += group_size)
+                    for (int k = 0; k < TOPK; ++k) {
+                        const int a = t * TOPK + k;
+                        auto& dst = e.pack.expert(3, paired_ids[a]).c2 == ncx::C_S3_K ? w1_only_order : order;
+                        for (int j = 0; j < group_size; ++j) {
+                            const int b = a + j * TOPK;
+                            paired_ids[b] = paired_ids[a];
+                            dst.push_back(b);
+                        }
+                    }
+                const int paired_w2 = (int)order.size();
+                order.insert(order.end(), w1_only_order.begin(), w1_only_order.end());
+                const int np = (int)order.size();
+                CK(cudaMemcpy(e.d_topk_ids, paired_ids.data(), paired_ids.size() * 4, cudaMemcpyHostToDevice));
+                CK(cudaMemcpy(e.d_pairs, order.data(), order.size() * 4, cudaMemcpyHostToDevice));
+                ncx::set_grouped_prefill(false);  // compare against the ordinary x16 kernels
+                ncx::set_expert_rows(Tk);
+                auto launch = [&](int paired) {
+                    ncx::launch_expert_pairs(e.d_exp + 3 * NEXP, e.d_topk_ids, e.d_pairs, np, TOPK, CLAMP, e.d_e8p, e.xs, e.st, paired, paired_w2);
+                };
+                std::vector<int8_t> aq_ref((size_t)np * 8192), aq_new(aq_ref.size());
+                std::vector<float> as_ref((size_t)np * 32), as_new(as_ref.size()), y_ref((size_t)np * LAT), y_new(y_ref.size());
+                auto capture = [&](int paired, std::vector<int8_t>& aq, std::vector<float>& as, std::vector<float>& y) {
+                    launch(paired);
+                    CK(cudaStreamSynchronize(e.st));
+                    CK(cudaMemcpy(aq.data(), e.xs.aq, aq.size(), cudaMemcpyDeviceToHost));
+                    CK(cudaMemcpy(as.data(), e.xs.as, as.size() * sizeof(float), cudaMemcpyDeviceToHost));
+                    CK(cudaMemcpy(y.data(), e.xs.y, y.size() * sizeof(float), cudaMemcpyDeviceToHost));
+                };
+                capture(0, aq_ref, as_ref, y_ref);
+                capture(np, aq_new, as_new, y_new);
+                bool same = aq_ref == aq_new && as_ref == as_new && y_ref == y_new;
+                auto timed = [&](int paired) {
+                    for (int w = 0; w < 5; ++w) launch(paired);
+                    CK(cudaStreamSynchronize(e.st));
+                    cudaEvent_t a, b;
+                    CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b));
+                    CK(cudaEventRecord(a, e.st));
+                    for (int w = 0; w < 30; ++w) launch(paired);
+                    CK(cudaEventRecord(b, e.st)); CK(cudaEventSynchronize(b));
+                    float ms = 0;
+                    CK(cudaEventElapsedTime(&ms, a, b));
+                    CK(cudaEventDestroy(a)); CK(cudaEventDestroy(b));
+                    return ms * 1000.0 / 30;
+                };
+                const double ref_us = timed(0), pair_us = timed(np);
+                std::printf("      gfx906 grouped %s: %s, %.1f -> %.1f us/layer-call (%.3fx)\n",
+                            c.name, same ? "identical" : "MISMATCH", ref_us, pair_us, ref_us / pair_us);
+                const int saved_mode = ncx::g_expert_mode;
+                for (int stage = 1; stage <= 2; ++stage) {
+                    ncx::g_expert_mode = stage;
+                    const double single = timed(0), paired = timed(np);
+                    std::printf("      gfx906 grouped %s W%d: %.1f -> %.1f us (%.3fx)\n",
+                                c.name, stage, single, paired, single / paired);
+                }
+                ncx::g_expert_mode = saved_mode;
+                if (!same) {
+                    double mx = 0;
+                    for (size_t i = 0; i < y_new.size(); ++i) mx = std::max(mx, std::abs((double)y_new[i] - y_ref[i]));
+                    std::fprintf(stderr, "gfx906 grouped: aq=%d as=%d y=%d max_abs=%g\n", aq_ref == aq_new, as_ref == as_new, y_ref == y_new, mx);
+                    return 3;
+                }
+                CK(cudaMemcpy(e.d_topk_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice));
             }
             if (Tk >= 32) {   // sp-pp: grouped prefill experts: TF32 mma (ncx_expert_grouped.inc) and INT8 mma (ncx_expert_grouped_i8.inc) vs the per-pair float kernels, plus timing
                 const size_t ny = ids.size() * 768;
