@@ -115,5 +115,37 @@ output values for all six tested codec combinations (E8P/E8P, E8P/S3, S3/S3,
 S3/MX, MX/MX and mixed). The shared-weight expert kernel was 1.26 to 1.63
 times faster across those tests. A separate 8192-token prompt produced
 identical 128-token greedy continuations with the switch off and on.
-The shared-weight path was tested on gfx906. Full 128K/256K inputs, vision
-and other GPU architectures were not tested with the new path.
+The shared-weight path was tested on gfx906. Vision and other GPU
+architectures were not tested with the new path.
+
+### Full-context prefill (128K and 256K)
+
+With the same environment settings as above and the shared-weight path
+enabled, the benchmark processed a single continuous input from the
+technical document corpus at each context capacity. Each input leaves
+room for 64 greedy decode tokens immediately after prefill.
+
+    export NCX_GFX906_PAIR_PREFILL=1
+    for ctx in 131072 262144; do
+      build-gfx906/strata-nemochonk bench --model "$MODEL" \
+        --ctx "$ctx" --tmax 512 --vram-gib 15.2 --ram-gib 32 --spec 0 \
+        --prompts prompts.json --ids "$((ctx - 64))" --gen 64
+    done
+
+| Context capacity | Input tokens | Prefill | Prefill time | Decode near capacity |
+|---:|---:|---:|---:|---:|
+| 128K | 131008 | 265.0 tok/s | 494.45 s (8 min 14 s) | 29.36 tok/s |
+| 256K | 262080 | 234.0 tok/s | 1119.79 s (18 min 40 s) | 31.32 tok/s |
+
+Compared with the earlier long-context runs, prefill time fell from
+717.5 s to 494.45 s at 128K (31.1% shorter) and from 1553.0 s to 1119.79 s
+at 256K (27.9% shorter). These are comparisons of the complete measured
+configurations. The earlier runs used 512-token prefill chunks and generated
+tokens at intermediate checkpoints. The new runs use 4096-token prefill
+chunks, the shared-weight kernel, and continuous input. The 8K and 32K
+comparisons above isolate the effect of the new kernel.
+
+Both runs reported 14.83 GiB VRAM and zero SSD reads during decode.
+Reported RAM usage was 31.78 GiB at 128K and 31.79 GiB at 256K. During
+the sustained prefill load, the GPU hotspot reached approximately 110 C
+and its clock decreased. Full-context generation quality was not evaluated.
