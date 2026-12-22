@@ -1,6 +1,6 @@
 # Strata on gfx906 for Qwen4-35B-A3B
 
-This build targets the native Qwen4 engine with the `q4_lite` geometry and uses Strata v0.2.29 at commit `3f72fa282604d2405e00a73c928c5076bc0c0df0`. The benchmarks use one Radeon VII 16 GiB and ROCm 7.14. [Upstream release](https://github.com/Niko1221/Strata/releases/tag/v0.2.29)
+This branch targets the native Qwen4 engine with the `q4_lite` geometry and is based on Strata v0.2.37 (engine 0.1.89) at commit `7c98495a367b22cd968bb46f0a474058dbaf377b`. The current tests use one Radeon VII 16 GiB, Xeon W-2125, 48 GB DDR4 ECC and ROCm 7.14 on Linux. The earlier v0.2.28 and v0.2.29 results are retained below. [Upstream release](https://github.com/Niko1221/Strata/releases/tag/v0.2.37)
 
 ## Build
 
@@ -22,7 +22,90 @@ cmake --build build-gfx906 --target strata -j 4
 
 The [gfx906 build report for Qwen4](https://github.com/Niko1221/Strata/issues/8140) describes the HIP compatibility fixes. The multi-row wave64 kernel follows the approach measured in [Strata issue #7271](https://github.com/Niko1221/Strata/issues/7271).
 
-The tuning switches are `STRATA_MMVQ_WAVE_R=2` for the two-row wave64 path and `STRATA_GFX906_QWEN4_FUSED_GU=1` for fused Q4_K gate/up during short verification windows. Both switches apply to gfx906 builds.
+The tuning switches are `STRATA_MMVQ_WAVE_R=2` for the two-row wave64 path and `STRATA_GFX906_QWEN4_FUSED_GU=1` for fused Q4_K gate/up during short verification windows. On v0.2.37, `STRATA_MMVQ_WAVE_R_MINOUT=2048` was used to retain the earlier row threshold. These switches apply to gfx906 builds.
+
+## v0.2.37 validation on GSQ-RCO Q3_K_XXS
+
+The model, PLE table, MTP pack, expert profile and 256K context limit were
+held constant. The new engine retains the fork's opt-in K-quant INT8 prefill
+and incorporates the upstream Q3_K scale-decode and Q2_K/Q3_K down-kernel
+changes ([#10239](https://github.com/Niko1221/Strata/pull/10239),
+[#10240](https://github.com/Niko1221/Strata/pull/10240)).
+
+The current service uses these settings in addition to the normal Qwen4
+native model, pack, PLE table and MTP paths:
+
+```bash
+export STRATA_MMVQ_WAVE_R=2 STRATA_MMVQ_WAVE_R_MINOUT=2048
+export STRATA_GFX906_QWEN4_FUSED_GU=1 STRATA_EXPERT_I8_KQUANTS=2
+export STRATA_KV_GROW=0 STRATA_SELECT_SIMT=2
+export STRATA_GFX906_ATTN_QUERY_SWIZZLE=1 STRATA_GFX906_ATTN_REDUCE12=1
+```
+
+The engine was run with `--kv int8 --max-context 262144 --prefill 8192
+--spec 4 --expert-cache auto --resident-experts --ram-keep-gib 4
+--vram-reserve-mib 1100 --adapt-every 0 --pcie-frac 0.20
+--conversation-cache-mib 0 --ple-io mmap` and the bundled coding expert
+profile. The new automatic KV-resident planner selected 65,536 resident
+cells out of 262,144 and moved the remaining KV to host RAM. Its startup
+report estimates 1.93 GiB of VRAM freed and 2.58 GiB of host RAM needed.
+This allowed every routed expert to stay in VRAM.
+
+| Measurement | v0.2.29 (engine 0.1.77) | v0.2.37 (engine 0.1.89) |
+|---|---:|---:|
+| Resident experts | 8,215/10,240 | 10,240/10,240 |
+| Short-prompt prefill | 713.9 tok/s | 666.8 tok/s |
+| Short-prompt decode | 106.5 tok/s | 108.9 tok/s |
+| 8K prefill | 975.2 tok/s | 1,009.0 tok/s |
+| 8K decode | 113.8 tok/s | 126.8 tok/s |
+| 24K prefill | 962.5 tok/s | 994.2 tok/s |
+| 24K decode | 114.6 tok/s | 117.4 tok/s |
+| 261,632-token prefill | 927.2 tok/s | 949.8 tok/s |
+| Decode after 261,632 input tokens | 88.5 tok/s | 91.3 tok/s |
+| Three archive codes recovered at 256K | 3/3 | 3/3 |
+
+The short-prompt rows aggregate six requests of 785 to 807 input tokens
+with 448 generated tokens each. The 8K and 24K archive runs each generated
+192 tokens. These pairs were measured on the same day. The 256K baseline is
+the earlier run of the same model, MTP pack, settings and archive prompt
+(SHA-256 of the comma-separated token IDs:
+`b65811e49e13ca281f2fb75bf6ef4a917e00cefc8937b32c6af052816911769b`).
+The new 256K run read 261,632 tokens in 275.47 seconds.
+
+With the new planner disabled (`STRATA_KV_AUTO_RESIDENT=0`), 8,215 of
+10,240 experts were resident and the same six short requests measured
+567.0 tok/s prefill and 97.9 tok/s decode. The automatic plan performed
+better on this hardware. Prompt routing logs also confirmed INT8 use for
+40/40 layers on the new build with this model.
+
+### Coding quality and API smoke test
+
+The same 36 evenly spaced HumanEval+ v0.1.10 tasks were regenerated on
+both engines, with high reasoning, temperature 0, seed 17 and an output cap
+of 4,096 tokens. Input IDs were checked against the previous prompt
+hashes. The evaluator ran generated code without network access.
+
+| Measurement | v0.2.29 | v0.2.37 |
+|---|---:|---:|
+| HumanEval base tests | 34/36 | 33/36 |
+| HumanEval+ base and extra tests | 33/36 | 32/36 |
+| Aggregate prefill | 708.3 tok/s | 708.4 tok/s |
+| Aggregate decode | 112.1 tok/s | 124.0 tok/s |
+| Reached output limit | 2/36 | 1/36 |
+
+The new version improves aggregate decode by 10.6% on this coding set
+and passes one fewer task in each evaluation. These are single greedy
+runs on this sample, and performance and answers can vary by prompt.
+
+The gfx906 build passed the Q2_K, Q3_K and IQ4_XS-down GPU parity tests
+and the opt-in, rollback and exact-mode dispatch checks. Six targeted
+CPU tests passed (K-quant dispatch, Q3_K scale decode, CPU expert pool,
+auto KV spill, the prefill pool tracker and async expert promotion).
+The v0.2.37 server served the 256K configuration with the existing
+model aliases and authenticated API; unauthenticated models requests
+returned HTTP 401, and text plus two synthetic color images were
+answered correctly. Other GPU architectures and the full repository
+test suite were not revalidated for this fork update.
 
 ## Running GSQ-RCO
 
@@ -36,7 +119,7 @@ The separate `STRATA_EXPERT_I8_IQ4XS_DOWN=1` switch enables INT8 for eligible IQ
 
 The implementation builds on the upstream Q3_K and Q2_K prefill proposals and reuses the IQ4_XS down projection approach. [Q3_K](https://github.com/Niko1221/Strata/pull/9914) · [Q2_K](https://github.com/Niko1221/Strata/pull/9921) · [IQ down](https://github.com/Niko1221/Strata/pull/8738)
 
-#### Q3_K with INT8 prefill
+#### Q3_K with INT8 prefill (v0.2.29)
 
 We tested the published engine build on one Radeon VII with ROCm 7.14 and compared it with the original prefill path. Both runs used the same GSQ-RCO Q3_K trunk, a 256K limit, and the same four-token MTP setup. We drew 36 evenly spaced tasks from HumanEval+ v0.1.10. Each coding prompt had 780 to 808 input tokens, high reasoning, greedy decoding, and a 4,096-token output cap. The INT8 run used all 40 routed-expert layers without the few-row fallback.
 

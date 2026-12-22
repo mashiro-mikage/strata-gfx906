@@ -62,20 +62,15 @@ __host__ __device__ constexpr bool i8_gu_type(int t) {
 #if defined(STRATA_Q4_OPT) || defined(STRATA_GFX906_Q4_LITE_I8)
     if (t == 10 || t == 11) return true;
 #endif
-    return t == 16 || t == 17 || t == 18 || t == 19 || t == 21 || t == 22 || t == 23 || t == 29 || t == 42 || t == 12 || t == 13 || t == 14 || t == 8;   // (42: the Q2_0 pack gate/up; 8: Q8_0 gate/up of the Qwen3.6 Q8_0 set and the one Q8_0 layer of UD-Q6_K_XL)
+    return t == 16 || t == 17 || t == 18 || t == 19 || t == 21 || t == 22 || t == 23 || t == 29 || t == 42 || t == 12 || t == 13 || t == 14 || t == 8;
 }
 __host__ __device__ constexpr bool i8_d_type(int t) {
 #if defined(STRATA_Q4_OPT) || defined(STRATA_GFX906_Q4_LITE_I8)
     if (t == 10 || t == 11) return true;
 #endif
-#ifdef STRATA_Q4_OPT
-    if (t == 12) return true;
-#endif
-#ifdef STRATA_GFX906_Q4_LITE_I8
-    if (t == 23) return true;
-#endif
-    return t == 20 || t == 42 || t == 6 || t == 8 || t == 7 || t == 13 || t == 14;
+    return t == 12 || t == 20 || t == 42 || t == 6 || t == 8 || t == 7 || t == 13 || t == 14 || t == 16 || t == 17 || t == 18 || t == 21 || t == 22 || t == 23;
 }
+// Q2_K and Q3_K remain opt-in for Qwen4; preserve upstream's additional supported down types.
 // Third wave: the K-quants Q4_K (12), Q5_K (13), Q6_K (14) as gate/up and Q5_1 (7) as down.  Q4_K / Q5_K / Q5_1 have a per-32-value minimum: w = base * s * q + min, so
 // sum w x = d_x (base s sum(q a) + min sum(a)): the kernel keeps d_x * sum(a) of every activation block in shared memory (s_as, summed with dp4a when the block is staged) and
 // the decode puts the float `min` (-dmin * m, or + m for Q5_1) in the fourth word of the scale record: one fma more per (row, entry, sub-block).  Q2_K (10) reuses that shared
@@ -1321,21 +1316,9 @@ size_t i8_smem_bytes(int gu, int dt, int tm, bool gg = false) {
     const size_t a = gu == 16 ? i8_sm<16>(tm, gg) : gu == 17 ? i8_sm<17>(tm, gg) : gu == 18 ? i8_sm<18>(tm, gg) : gu == 21 ? i8_sm<21>(tm, gg) : gu == 23 ? i8_sm<23>(tm, gg) :
                      gu == 19 ? i8_sm<19>(tm, gg) : gu == 29 ? i8_sm<29>(tm, gg) : gu == 42 ? i8_sm<42>(tm, gg) : gu == 12 ? i8_sm<12>(tm, gg) : gu == 13 ? i8_sm<13>(tm, gg) : gu == 14 ? i8_sm<14>(tm, gg) :
                      gu == 10 ? i8_sm<10>(tm, gg) : gu == 11 ? i8_sm<11>(tm, gg) : gu == 8 ? i8_sm<8>(tm, gg) : i8_sm<22>(tm, gg);
-#ifdef STRATA_Q4_OPT
     const size_t b = dt == 20 ? i8_sm<20>(tm, gg) : dt == 6 ? i8_sm<6>(tm, gg) : dt == 8 ? i8_sm<8>(tm, gg) : dt == 7 ? i8_sm<7>(tm, gg) : dt == 12 ? i8_sm<12>(tm, gg) : dt == 13 ? i8_sm<13>(tm, gg) :
-                     dt == 10 ? i8_sm<10>(tm, gg) : dt == 11 ? i8_sm<11>(tm, gg) :
-#ifdef STRATA_GFX906_Q4_LITE_I8
-                     dt == 23 ? i8_sm<23>(tm, gg) :
-#endif
-                     dt == 14 ? i8_sm<14>(tm, gg) : i8_sm<42>(tm, gg);
-#else
-    const size_t b = dt == 20 ? i8_sm<20>(tm, gg) : dt == 6 ? i8_sm<6>(tm, gg) : dt == 8 ? i8_sm<8>(tm, gg) : dt == 7 ? i8_sm<7>(tm, gg) : dt == 13 ? i8_sm<13>(tm, gg) :
-#ifdef STRATA_GFX906_Q4_LITE_I8
-                     dt == 10 ? i8_sm<10>(tm, gg) : dt == 11 ? i8_sm<11>(tm, gg) :
-                     dt == 23 ? i8_sm<23>(tm, gg) :
-#endif
-                     dt == 14 ? i8_sm<14>(tm, gg) : i8_sm<42>(tm, gg);
-#endif
+                     dt == 10 ? i8_sm<10>(tm, gg) : dt == 11 ? i8_sm<11>(tm, gg) : dt == 14 ? i8_sm<14>(tm, gg) : dt == 16 ? i8_sm<16>(tm, gg) : dt == 17 ? i8_sm<17>(tm, gg) : dt == 18 ? i8_sm<18>(tm, gg) :
+                     dt == 21 ? i8_sm<21>(tm, gg) : dt == 22 ? i8_sm<22>(tm, gg) : dt == 23 ? i8_sm<23>(tm, gg) : i8_sm<42>(tm, gg);   // (the i-quant downs)
     return a > b ? a : b;
 }
 int i8_env_int(const char* name, int dflt);

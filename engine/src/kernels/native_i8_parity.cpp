@@ -460,7 +460,6 @@ int check_q3k(bool enabled, bool prompt, cudaStream_t s, std::mt19937& rng) {
     };
     reject(layout(10, 11));
     reject(layout(11, 10));
-    reject(layout(11, 23));
     reject(k::native_expert_layout(11, 42, 2560, 512));
     auto partial = layout(42, 11);
     partial.n_ff = 640;   // do not ask the layout builder to form a partial block
@@ -478,15 +477,16 @@ int check_q3k(bool enabled, bool prompt, cudaStream_t s, std::mt19937& rng) {
     special.bytes = size_t(1) << 32;
     reject(special);
     const bool q4_down = k::native_expert_i8_supported(layout(42, 12));
+    const bool iq4xs_down = k::native_expert_i8_supported(layout(42, 23));
 #if !defined(__HIPCC__) && !defined(__HIP_PLATFORM_AMD__)
     if (enabled && !q4_down) {
         std::fprintf(stderr, "missing CUDA Q4_K down control\n");
         ++g_fail;
     }
 #endif
-    for (const auto& pair : std::vector<std::pair<int, int>>{{11, 11}, {11, 12}, {11, 42}, {23, 11}, {42, 11}}) {
+    for (const auto& pair : std::vector<std::pair<int, int>>{{11, 11}, {11, 12}, {11, 42}, {23, 11}, {42, 11}, {11, 23}}) {
         const auto l = layout(pair.first, pair.second);
-        const bool want = enabled && (pair.second != 12 || q4_down);
+        const bool want = enabled && (pair.second != 12 || q4_down) && (pair.second != 23 || iq4xs_down);
         const bool supported = k::native_expert_i8_supported(l);
         const bool routed = k::native_expert_i8_prompt(l, 256);
         std::printf("Q3_K %d/%d support %d prompt %d expected %d/%d\n", pair.first, pair.second, supported, routed, want, want && prompt);
@@ -506,8 +506,6 @@ int check_q2k(bool enabled, bool prompt, cudaStream_t s, std::mt19937& rng) {
             ++g_fail;
         }
     };
-    reject(layout(10, 23));
-    reject(layout(11, 23));
     reject(k::native_expert_layout(10, 42, 2560, 512));
     auto partial = layout(42, 10);
     partial.n_ff = 640;   // do not ask the layout builder to form a partial block
@@ -525,9 +523,10 @@ int check_q2k(bool enabled, bool prompt, cudaStream_t s, std::mt19937& rng) {
     special.bytes = size_t(1) << 32;
     reject(special);
     const bool q4_down = k::native_expert_i8_supported(layout(42, 12));
-    for (const auto& pair : std::vector<std::pair<int, int>>{{10, 10}, {10, 11}, {11, 10}, {13, 10}, {42, 10}, {10, 12}, {11, 11}}) {
+    const bool iq4xs_down = k::native_expert_i8_supported(layout(42, 23));
+    for (const auto& pair : std::vector<std::pair<int, int>>{{10, 10}, {10, 11}, {11, 10}, {13, 10}, {42, 10}, {10, 12}, {11, 11}, {10, 23}, {11, 23}}) {
         const auto l = layout(pair.first, pair.second);
-        const bool want = enabled && (pair.second != 12 || q4_down);
+        const bool want = enabled && (pair.second != 12 || q4_down) && (pair.second != 23 || iq4xs_down);
         const bool supported = k::native_expert_i8_supported(l);
         const bool routed = k::native_expert_i8_prompt(l, 256);
         std::printf("Q2_K %d/%d support %d prompt %d expected %d/%d\n", pair.first, pair.second, supported, routed, want, want && prompt);
@@ -601,6 +600,17 @@ int main(int argc, char** argv) {
     // fourth wave: the Qwen3.6 sets (n_embd 2048, n_ff 512): UD-Q4_K_XL's Q4_K / Q5_K, Q4_K / Q6_K, Q5_K / Q6_K (Q5_K and Q6_K as down), UD-Q6_K_XL's Q6_K / Q8_0 and its one
     // Q8_0 / Q8_0 layer, and the smaller shapes of the same pairs
     for (const auto& pr : std::vector<std::pair<int, int>>{{12, 13}, {12, 14}, {13, 14}, {14, 13}, {14, 14}, {8, 8}, {8, 13}, {16, 13}, {23, 14}, {14, 8}}) {
+        check(pr.first, pr.second, 512, 256, s, rng);
+        check(pr.first, pr.second, 2048, 512, s, rng);
+    }
+    // Q4_K as the down format (Ornith-1.5-35B Q4_K_M: Q4_K gate/up with Q4_K down in 20 of 41 layers, Q6_K in the rest), at the Qwen3.6 shape and a small one.
+    // In a q4_lite build these rows run only where q4_opt_lossy() lets Q4_K down through (skipped elsewhere).
+    for (const auto& pr : std::vector<std::pair<int, int>>{{12, 12}, {13, 12}, {14, 12}}) {
+        check(pr.first, pr.second, 512, 256, s, rng);
+        check(pr.first, pr.second, 2048, 512, s, rng);
+    }
+    // fifth wave: i-quant downs (IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S, IQ2_S, IQ4_XS) at q4_lite shape (n_embd 2048, n_ff 512: GSQ-RCO and UD-IQ3_S pairs)
+    for (const auto& pr : std::vector<std::pair<int, int>>{{16, 16}, {17, 17}, {18, 18}, {21, 21}, {22, 22}, {21, 23}, {19, 16}, {29, 21}}) {
         check(pr.first, pr.second, 512, 256, s, rng);
         check(pr.first, pr.second, 2048, 512, s, rng);
     }
